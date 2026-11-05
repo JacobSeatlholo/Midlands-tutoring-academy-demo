@@ -1,0 +1,59 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String
+  role      String   @default("PARENT") // PARENT | TEACHER | ADMIN
+  province  String?
+  phone     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Resource {
+  id          String   @id @default(cuid())
+  title       String
+  description String
+  type        String   // WORKSHEET | NOTES | VIDEO | PAST_PAPER | QUIZ
+  grade       String   // "R" | "1".."12"
+  topic       String   // e.g. "Algebra", "Trigonometry"
+  fileName    String?
+  fileSizeKb  Int?
+  uploadedBy  String   // teacher name or "Mr. Ashiq"
+  isOfficial  Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+model TeacherFile {
+  id          String   @id @default(cuid())
+  title       String
+  description String?
+  fileName    String
+  fileType    String
+  fileSizeKb  Int
+  dataUrl     String   // base64 data URL — demo storage
+  grade       String   // which grade it's targeted at
+  uploadedBy  String
+  createdAt   DateTime @default(now())
+}
+
+model NetworkLead {
+  id        String   @id @default(cuid())
+  name      String
+  province  String
+  city      String
+  phone     String
+  message   String
+  createdAt DateTime @default(now())
+}
