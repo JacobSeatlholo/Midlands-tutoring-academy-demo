@@ -1,16 +1,23 @@
 "use client";
 
+/**
+ * Production Zustand store.
+ *
+ * Differs from the demo store in one important way: the **server is now the
+ * source of truth** for the user and their learners. This store only holds
+ * ephemeral UI state — the signed-in user (mirrored from NextAuth for the
+ * client), the active learner id, and the current view.
+ *
+ * The active learner id is also written to a cookie (`mta-active-learner`) so
+ * server route handlers (/api/tutor/*) can resolve the grade without an extra
+ * round-trip. See getSessionUser() in lib/auth.ts.
+ */
+
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { persist, createJSONStorage } from "zustand/middleware";
 
 export type Role = "PARENT" | "TEACHER" | "ADMIN";
 export type View = "LANDING" | "PORTAL";
-
-export interface LearnerProfile {
-  id: string;
-  name: string;
-  grade: string; // "R" | "1".."12"
-}
 
 export interface AuthUser {
   id: string;
@@ -18,87 +25,87 @@ export interface AuthUser {
   name: string;
   role: Role;
   province?: string | null;
-  phone?: string | null;
+}
+
+export interface LearnerProfile {
+  id: string;
+  name: string;
+  grade: string; // "R" | "1".."12"
 }
 
 interface AppState {
   user: AuthUser | null;
-  token: string | null;
-  learners: LearnerProfile[]; // multi-kid profiles for one parent account
+  learners: LearnerProfile[];
   activeLearnerId: string | null;
   view: View;
-  setUser: (user: AuthUser, token: string) => void;
-  logout: () => void;
-  addLearner: (name: string, grade: string) => void;
-  removeLearner: (id: string) => void;
+  // hydration flag — components can wait on this to avoid SSR flash
+  hydrated: boolean;
+  setUser: (user: AuthUser | null) => void;
+  setLearners: (learners: LearnerProfile[]) => void;
   setActiveLearner: (id: string) => void;
-  updateLearnerGrade: (id: string, grade: string) => void;
-  renameLearner: (id: string, name: string) => void;
+  addLearner: (l: LearnerProfile) => void;
+  removeLearner: (id: string) => void;
+  updateLearner: (id: string, patch: Partial<LearnerProfile>) => void;
   setView: (v: View) => void;
+  logout: () => void;
+}
+
+function setLearnerCookie(id: string | null) {
+  if (typeof document === "undefined") return;
+  document.cookie = `mta-active-learner=${id ?? ""}; Path=/; Max-Age=${60 * 60 * 24 * 30}; SameSite=Lax`;
 }
 
 export const useApp = create<AppState>()(
   persist(
     (set, get) => ({
       user: null,
-      token: null,
       learners: [],
       activeLearnerId: null,
       view: "LANDING",
-      setUser: (user, token) => {
-        // If parent and no learners yet, seed a default learner profile
-        const existing = get().learners;
-        const learners =
-          user.role === "PARENT" && existing.length === 0
-            ? [{ id: `l_${user.id}`, name: "Learner 1", grade: "8" }]
-            : existing;
-        set({
-          user,
-          token,
+      hydrated: false,
+      setUser: (user) =>
+        set({ user, view: user ? "PORTAL" : "LANDING" }),
+      setLearners: (learners) =>
+        set((s) => ({
           learners,
           activeLearnerId:
-            user.role === "PARENT"
-              ? get().activeLearnerId ?? learners[0]?.id ?? null
-              : null,
-          view: "PORTAL",
-        });
+            s.activeLearnerId && learners.some((l) => l.id === s.activeLearnerId)
+              ? s.activeLearnerId
+              : learners[0]?.id ?? null,
+        })),
+      setActiveLearner: (id) => {
+        setLearnerCookie(id);
+        set({ activeLearnerId: id });
       },
-      logout: () =>
-        set({
-          user: null,
-          token: null,
-          learners: [],
-          activeLearnerId: null,
-          view: "LANDING",
-        }),
-      addLearner: (name, grade) => {
-        const id = `l_${Date.now()}`;
-        const learner = { id, name, grade };
-        set((s) => ({
-          learners: [...s.learners, learner],
-          activeLearnerId: s.activeLearnerId ?? id,
-        }));
-      },
+      addLearner: (l) =>
+        set((s) => ({ learners: [...s.learners, l] })),
       removeLearner: (id) =>
         set((s) => {
           const learners = s.learners.filter((l) => l.id !== id);
-          return {
-            learners,
-            activeLearnerId:
-              s.activeLearnerId === id ? learners[0]?.id ?? null : s.activeLearnerId,
-          };
+          const activeLearnerId =
+            s.activeLearnerId === id ? learners[0]?.id ?? null : s.activeLearnerId;
+          setLearnerCookie(activeLearnerId);
+          return { learners, activeLearnerId };
         }),
-      setActiveLearner: (id) => set({ activeLearnerId: id }),
-      updateLearnerGrade: (id, grade) =>
+      updateLearner: (id, patch) =>
         set((s) => ({
-          learners: s.learners.map((l) => (l.id === id ? { ...l, grade } : l)),
-        })),
-      renameLearner: (id, name) =>
-        set((s) => ({
-          learners: s.learners.map((l) => (l.id === id ? { ...l, name } : l)),
+          learners: s.learners.map((l) => (l.id === id ? { ...l, ...patch } : l)),
         })),
       setView: (v) => set({ view: v }),
+      logout: () => {
+        setLearnerCookie(null);
+        set({ user: null, learners: [], activeLearnerId: null, view: "LANDING" });
+      },
     }),
-    { name: "mta-demo-store" }
-  )
+    {
+      name: "mta-store",
+      storage: createJSONStorage(() => localStorage),
+      // Persist only the active learner id + view — never the user object
+      // (NextAuth owns auth; mirroring it here risks stale sessions).
+      partialize: (s) => ({ activeLearnerId: s.activeLearnerId, view: s.view }),
+      onRehydrateStorage: () => (state) => {
+        if (state) state.hydrated = true;
+      },
+    },
+  ),
 );

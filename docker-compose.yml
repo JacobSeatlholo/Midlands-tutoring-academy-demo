@@ -1,0 +1,50 @@
+# Local full-stack development: Next.js + Postgres + DeepTutor + bridge.
+#
+#   docker compose up                      # all services
+#   docker compose up postgres deeptutor bridge   # backend only (run Next with `bun dev`)
+#
+# In production DeepTutor + bridge run on a long-lived host (Fly.io / Railway /
+# a small VPS) and Vercel hosts the Next.js app. See README-INTEGRATION.md.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: midlands
+      POSTGRES_USER: midlands
+      POSTGRES_PASSWORD: midlands_dev
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U midlands"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # DeepTutor itself — the AI/RAG runtime. Uses the official GHCR image.
+  deeptutor:
+    image: ghcr.io/hkuds/deeptutor:latest
+    ports: ["127.0.0.1:3782:3782"]
+    volumes: ["deeptutor-data:/app/data"]
+    environment:
+      DEEPTUTOR_HOME: /app/data
+      # Provider keys live in /app/data/user/settings/*.json (mounted).
+      # Do NOT pass model API keys as env vars here.
+    restart: unless-stopped
+
+  # Our bridge — clean REST+SSE contract for the Next.js app.
+  bridge:
+    build: ./deeptutor-bridge
+    depends_on: [deeptutor]
+    ports: ["127.0.0.1:3783:3783"]
+    environment:
+      DEEPTUTOR_BIN: deeptutor
+      DEEPTUTOR_HOME: /app/data
+      DEEPTUTOR_BRIDGE_TOKEN: ${DEEPTUTOR_BRIDGE_TOKEN:-dev-token}
+      BRIDGE_CORS_ORIGINS: http://localhost:3000
+    volumes: ["deeptutor-data:/app/data:ro"]   # share DeepTutor's data tree
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  deeptutor-data:

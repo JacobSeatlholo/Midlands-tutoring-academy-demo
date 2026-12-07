@@ -1,51 +1,76 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// Midlands Tutoring Academy — production Prisma schema.
+//
+// Changes from the demo schema:
+//  - datasource switched SQLite → PostgreSQL (Vercel Postgres / Supabase).
+//  - User.passwordHash added; plaintext demo passwords removed.
+//  - Learner model added (replaces the client-only learner profiles in the
+//    Zustand store — the server is now the source of truth).
+//  - TutorSession / TutorMessage persist DeepTutor conversations per learner
+//    (the bridge is stateless of academy identity; we own the audit trail).
+//  - QuizAttempt + MasteryState drive the mastery path and report progress.
+//  - Resource gained `objectKey` for real file storage (S3/Vercel Blob) — the
+//    base64 `dataUrl` demo field is gone.
+//
+// Run after applying:
+//   npx prisma migrate dev --name prod_auth_and_deeptutor
+//   npx prisma db seed   (see scripts/seed-prod.ts)
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
 model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         String    @default("PARENT") // PARENT | TEACHER | ADMIN
+  province     String?
+  phone        String? // POPIA: personal info — encrypt at rest in phase 3
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  learners     Learner[]
+  leads        NetworkLead[]
+  uploads      Resource[]   @relation("uploadedBy")
+  tutorMsgs    TutorMessage[]
+  quizAttempts QuizAttempt[]
+}
+
+model Learner {
   id        String   @id @default(cuid())
-  email     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   name      String
-  role      String   @default("PARENT") // PARENT | TEACHER | ADMIN
-  province  String?
-  phone     String?
+  grade     String // "R" | "1".."12"
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  sessions  TutorSession[]
+  mastery   MasteryState[]
+
+  @@index([userId])
 }
 
 model Resource {
   id          String   @id @default(cuid())
   title       String
   description String
-  type        String   // WORKSHEET | NOTES | VIDEO | PAST_PAPER | QUIZ
-  grade       String   // "R" | "1".."12"
-  topic       String   // e.g. "Algebra", "Trigonometry"
-  fileName    String?
-  fileSizeKb  Int?
-  uploadedBy  String   // teacher name or "Mr. Ashiq"
+  type        String // WORKSHEET | NOTES | VIDEO | PAST_PAPER | QUIZ
+  grade       String
+  topic       String
+  objectKey   String   // S3 / Vercel Blob key (replaces base64 dataUrl)
+  fileSizeKb  Int
+  mimeType    String
+  uploadedById String
+  uploadedBy  User     @relation("uploadedBy", fields: [uploadedById], references: [id])
   isOfficial  Boolean  @default(true)
   createdAt   DateTime @default(now())
-}
 
-model TeacherFile {
-  id          String   @id @default(cuid())
-  title       String
-  description String?
-  fileName    String
-  fileType    String
-  fileSizeKb  Int
-  dataUrl     String   // base64 data URL — demo storage
-  grade       String   // which grade it's targeted at
-  uploadedBy  String
-  createdAt   DateTime @default(now())
+  @@index([grade, type])
 }
 
 model NetworkLead {
@@ -55,5 +80,67 @@ model NetworkLead {
   city      String
   phone     String
   message   String
+  handledById String?
+  handledBy User?    @relation(fields: [handledById], references: [id])
+  status    String   @default("NEW") // NEW | CONTACTED | ENROLLED
   createdAt DateTime @default(now())
+
+  @@index([province, status])
+}
+
+// --- DeepTutor integration models ---
+
+model TutorSession {
+  id            String   @id @default(cuid())
+  learnerId     String
+  learner       Learner  @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  capability    String // chat | deep_solve | ask_questions | ...
+  grade         String
+  topic         String?
+  deeptutorSid  String   @unique // DeepTutor session_id (for resume)
+  createdAt     DateTime @default(now())
+  messages      TutorMessage[]
+
+  @@index([learnerId, capability])
+}
+
+model TutorMessage {
+  id         String   @id @default(cuid())
+  sessionId  String
+  session    TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  role       String // user | tutor | system
+  content    String
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  citations  Json?
+  createdAt  DateTime @default(now())
+
+  @@index([sessionId, createdAt])
+}
+
+model QuizAttempt {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  learnerId String?
+  grade     String
+  topic     String
+  total     Int
+  correct   Int
+  createdAt DateTime @default(now())
+
+  @@index([learnerId, topic])
+}
+
+model MasteryState {
+  id        String   @id @default(cuid())
+  learnerId String
+  learner   Learner  @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  topic     String
+  grade     String
+  mastery   Float    @default(0) // 0..1, updated from quiz attempts + chat
+  status    String   @default("not-started")
+  updatedAt DateTime @updatedAt
+
+  @@unique([learnerId, topic])
 }
